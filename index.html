@@ -270,14 +270,17 @@ function runSet(i, k, v) { const e = ED.ex[i], r = runOf(e);
  runSync(e); const s1 = document.getElementById('rs' + i); if (s1) s1.innerHTML = runSum(e); const h = document.getElementById('zh' + i); if (h) h.innerHTML = zHintTxt(e) + (r.p && !(edAid() && RZC[edAid()]) ? ' La zona se calcula sola según el ritmo cuando el deportista tiene test de umbral.' : ''); }
 /* tiempo en cada zona a partir de las sesiones completadas */
 function exZoneSecs(e) { const out = {}; if (e.kind != 'carrera') return out; const r = e.run || runOf({...e}), T = runTimes(r); if (!T.w) return out; const z = /^Z[1-5]$/.test(r.z || '') ? r.z : 'SZ'; out[z] = (out[z] || 0) + T.w; if (T.rec) out.Z1 = (out.Z1 || 0) + T.rec; return out; }
-async function runHist(aid, coach, weeks = 8) {
+async function runZoneData(aid, weeks = 8) {
  const t = today(), m0 = add(mon(t), -7 * (weeks - 1));
  const SL = await q(DB.from('session_logs').select('log_date,routine_id').eq('athlete_id', aid).gte('log_date', m0).not('routine_id', 'is', null).limit(1000)).catch(() => []);
  const ids = [...new Set(SL.map(x => x.routine_id))], RE = ids.length ? await q(DB.from('routine_exercises').select('routine_id,kind,sets,reps,intensity,run').in('routine_id', ids).eq('kind', 'carrera')).catch(() => []) : [];
  const byR = {}; RE.forEach(e => (byR[e.routine_id] = byR[e.routine_id] || []).push(e));
  const W = {}, ZK = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'SZ'], tot = {}; let n = 0;
  SL.forEach(l => { const L = byR[l.routine_id]; if (!L) return; n++; const w = mon(l.log_date), b = W[w] = W[w] || {}; L.forEach(e => Object.entries(exZoneSecs(e)).forEach(([z, s]) => { b[z] = (b[z] || 0) + s; tot[z] = (tot[z] || 0) + s; })); });
- const all = ZK.reduce((a, z) => a + (tot[z] || 0), 0); if (!all) return coach ? `<div class="card"><b>Tiempo en cada zona</b><p class="text-sm text-zinc-400 mt-1">Aún no hay sesiones de carrera completadas en las últimas ${weeks} semanas. Cuando complete sesiones con carrera por zonas, aquí verás su histórico semanal.</p></div>` : '';
+ const all = ZK.reduce((a, z) => a + (tot[z] || 0), 0);
+ return {W, tot, all, n, m0, weeks, ZK}; }
+async function runHist(aid, coach, weeks = 8) {
+ const {W, tot, all, n, m0, ZK} = await runZoneData(aid, weeks); if (!all) return coach ? `<div class="card"><b>Tiempo en cada zona</b><p class="text-sm text-zinc-400 mt-1">Aún no hay sesiones de carrera completadas en las últimas ${weeks} semanas. Cuando complete sesiones con carrera por zonas, aquí verás su histórico semanal.</p></div>` : '';
  const col = z => z == 'SZ' ? '#52525b' : ZC[+z[1] - 1], lab = z => z == 'SZ' ? 'Sin zona' : z + ' · ' + RZ[+z[1] - 1][1], mins = s => Math.round(s / 60);
  const bar = (b, h = 14) => { const T = ZK.reduce((a, z) => a + (b[z] || 0), 0); return T ? `<div class="flex rounded-md overflow-hidden" style="height:${h}px">${ZK.filter(z => b[z]).map(z => `<span title="${lab(z)}: ${mins(b[z])} min" style="width:${b[z] / T * 100}%;background:${col(z)}"></span>`).join('')}</div>` : `<div class="rounded-md bg-zinc-800" style="height:${h}px"></div>`; };
  const rows = []; for (let k = weeks - 1; k >= 0; k--) { const w = add(m0, 7 * k), b = W[w] || {}, T = ZK.reduce((a, z) => a + (b[z] || 0), 0); rows.push(`<div class="grid items-center gap-2 mt-2" style="grid-template-columns:4.6rem 3.2rem 1fr"><span class="text-xs text-zinc-400">${esc(dshort(w))}</span><span class="text-xs font-bold text-right">${T ? mins(T) + "'" : '—'}</span>${bar(b)}</div>`); }
@@ -1898,6 +1901,22 @@ async function buildReport(PDFLib, R) {
    if (c == 1 || i == R.evals.length - 1) y += eh + 10; });
  }
 
+ /* ---------- CARRERA: TIEMPO EN CADA ZONA ---------- */
+ if (R.run) { R.curSec = 'CARRERA'; const RN = R.run, ZK = RN.ZK, ZP = {Z1: '#9a9aa3', Z2: '#1f9d55', Z3: '#c98a00', Z4: '#e0565f', Z5: '#e63946', SZ: '#d4d4d8'}, ZN = {Z1: 'Z1 Recuperación', Z2: 'Z2 Rodaje cómodo', Z3: 'Z3 Tempo', Z4: 'Z4 Umbral', Z5: 'Z5 VO2máx', SZ: 'Sin zona'}, mins = s => Math.round(s / 60);
+  if (y + 330 > BOT) { newPage(); slimHead('CARRERA'); }
+  sec('Carrera · tiempo en cada zona', `${RN.n} sesión${RN.n == 1 ? '' : 'es'} completada${RN.n == 1 ? '' : 's'} · ${mins(RN.all)} min · últimas ${RN.weeks} semanas`, 'CARRERA');
+  const sbar = (x, top, w, h, b) => { const T0 = ZK.reduce((a, z) => a + (b[z] || 0), 0); if (!T0) { rr(x, top, w, h, Math.min(3, h / 2), {fill: '#f1f1f4'}); return; } let cx = x; ZK.filter(z => b[z]).forEach(z => { const ww = w * b[z] / T0; rect(cx, top, ww, h, {fill: ZP[z]}); cx += ww; }); };
+  sbar(M, y, CW, 16, RN.tot); y += 24;
+  const used = ZK.filter(z => RN.tot[z]), bw = (CW - (used.length - 1) * 8) / Math.max(used.length, 1);
+  used.forEach((z, i) => { const x = M + i * (bw + 8); rr(x, y, bw, 44, 6, {fill: C.panel}); rect(x, y + 8, 2.5, 28, {fill: ZP[z]}); T(ZN[z], x + 9, y + 7, {size: 6.8, bold: true, color: C.mute, maxW: bw - 14}); const pw2 = T(Math.round(RN.tot[z] / RN.all * 100) + ' %', x + 9, y + 19, {size: 13, bold: true, color: ZP[z] == '#d4d4d8' ? C.mute : ZP[z]}); T(mins(RN.tot[z]) + ' min', x + 13 + pw2, y + 24, {size: 7.5, color: C.mute}); });
+  y += 56;
+  need(30 + RN.weeksArr.length * 17, 'CARRERA'); T('HISTÓRICO SEMANAL (MINUTOS)', M, y, {size: 6.8, bold: true, color: C.soft}); y += 13;
+  const mxW = Math.max(1, ...RN.weeksArr.map(w => ZK.reduce((a, z) => a + (w.b[z] || 0), 0))), bx = M + 92, bwMax = CW - 92;
+  RN.weeksArr.forEach(w => { const T0 = ZK.reduce((a, z) => a + (w.b[z] || 0), 0); T('Sem. ' + w.l, M, y + 2, {size: 7.6, color: C.mute}); T(T0 ? mins(T0) + "'" : '-', M + 84, y + 2, {size: 7.6, bold: true, align: 'right'}); if (T0) sbar(bx, y + 1, bwMax * T0 / mxW, 10, w.b); else rr(bx, y + 1, bwMax, 10, 3, {fill: '#f6f6f8'}); y += 17; });
+  y += 4; let lx2 = M; ZK.filter(z => RN.tot[z]).forEach(z => { rect(lx2, y + 2, 8, 8, {fill: ZP[z]}); lx2 += 12 + T(ZN[z], lx2 + 12, y + 2, {size: 7, color: C.mute}) + 14; }); y += 16;
+  if (RN.zones) { const Zs = RN.zones; need(40 + Zs.z.length * 16, 'CARRERA'); y += 4; T(`TUS ZONAS · según el ${Zs.proto} del ${dshort(Zs.date)}`, M, y, {size: 6.8, bold: true, color: C.soft}); y += 13;
+   Zs.z.forEach((z, i) => { rr(M, y, CW, 14, 4, {fill: i % 2 ? '#ffffff' : C.panel}); rect(M, y, 3, 14, {fill: ZP[z.id]}); T(z.id + ' ' + z.n, M + 10, y + 3.5, {size: 7.6, bold: true}); T(zPace(z) + ' /km', M + 160, y + 3.5, {size: 7.6}); T(z.h2 ? 'FC ' + zHr(z) + ' lpm' : '', M + 290, y + 3.5, {size: 7.6, color: C.mute}); T('RPE ' + z.rpe, M + CW - 8, y + 3.5, {size: 7.6, color: C.mute, align: 'right'}); y += 16; }); }
+  y += 2; y += P('Calculado con lo prescrito en las sesiones de carrera que ha completado (cerradas con RPE). Las recuperaciones entre repeticiones y entre bloques cuentan como Z1.', M, y, CW, {size: 6.9, color: C.soft, lh: 9.4}) + 10; }
  /* ---------- BIENESTAR Y LESIONES ---------- */
  R.curSec = 'BIENESTAR Y LESIONES';
  if (y + 250 > BOT) { newPage(); slimHead('BIENESTAR Y LESIONES'); }
@@ -1952,7 +1971,9 @@ async function makePdf(aid) {
   const L = LD[aid], a = acwrAt(L, t), z = acwrZone(a && a.r), mo = monotony(L, t), ac = sumDays(L.daily, t, 7), n28 = L.sessions.filter(s => s.log_date > add(t, -28)).length, salud = isSaludOnly(pf);
   const w14 = wel.filter(x => x.log_date > add(t, -14)), ws = w14.map(wScore).filter(v => v != null), wavg = ws.length ? avg(ws) : null, wz = wZone(wavg);
   const vm = gps.filter(g => +g.vmax_kmh > 0).reduce((m, g) => !m || +g.vmax_kmh > m.v ? {v: +g.vmax_kmh, day: g.day} : m, null);
+  const RZD = await runZoneData(aid, 8).catch(() => null), ZZ = runZones(ev);
   const R = {name: pf.full_name || pf.email, logo: LOGO, salud, dateLong: dt(t).toLocaleDateString('es-ES', {day: 'numeric', month: 'long', year: 'numeric'}), dateShort: dt(t).toLocaleDateString('es-ES'), period: 'Periodo analizado: últimas 8 semanas'};
+  R.run = RZD && RZD.all ? {...RZD, zones: ZZ, weeksArr: Array.from({length: RZD.weeks}, (_, k) => { const w = add(RZD.m0, 7 * k); return {w, l: dshort(w), b: RZD.W[w] || {}}; })} : null;
   R.chips = [det.sport, det.position, det.level, age(det.birth_date) ? age(det.birth_date) + ' años' : '', det.height_cm ? fmt(det.height_cm, 0) + ' cm' : '', det.weight_kg ? fmt(det.weight_kg, 1) + ' kg' : '', det.dominant_leg ? 'Pierna dominante: ' + det.dominant_leg : ''].filter(Boolean);
   /* carga */
   R.kpis = [{label: 'Ratio aguda:crónica', value: a ? fmt(a.r, 2) : '-', sub: a ? z.t : 'Faltan 4 semanas de datos', color: a ? pcol(z.c) : '#9a9aa3'},
